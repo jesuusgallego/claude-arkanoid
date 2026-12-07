@@ -1,0 +1,28 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b0b14;
+  overflow: hidden;
+}
+
+/* Resolución lógica 480×640 (3:4), escalada para caber en la ventana sin deformarse */
+#game {
+  display: block;
+  width: min(100vw, calc(100vh * 3 / 4));
+  height: min(100vh, calc(100vw * 4 / 3));
+  background: #000;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
