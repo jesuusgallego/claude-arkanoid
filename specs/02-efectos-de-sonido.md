@@ -1,6 +1,6 @@
 # SPEC 02 — Efectos de sonido
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 01
 > **Fecha:** 2026-12-07
 > **Objetivo:** Reproducir `ball-bounce.mp3` en los rebotes contra paredes y paleta y `break-sound.mp3` al romper un bloque, con la tecla M para silenciar.

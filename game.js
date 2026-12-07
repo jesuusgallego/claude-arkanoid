@@ -56,6 +56,8 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat) handleAction();
   } else if (e.code === 'KeyP') {
     if (!e.repeat) togglePause();
+  } else if (e.code === 'KeyM') {
+    if (!e.repeat) toggleMute(); // funciona en cualquier estado
   }
 });
 
@@ -203,8 +205,9 @@ function collideBallWithBricks() {
       // Impacto por arriba o por abajo
       ball.vy = ballCenterY < brick.y + BRICK.h / 2 ? -Math.abs(ball.vy) : Math.abs(ball.vy);
     }
-    return;
+    return true;
   }
+  return false;
 }
 
 function ballHitsPaddle() {
@@ -240,6 +243,9 @@ function updateBall(dt) {
     return;
   }
 
+  // Como máximo un sonido por frame; se reproduce al final de updateBall.
+  let soundThisFrame = null; // null | 'bounce' | 'break'
+
   ball.x += ball.vx * dt;
   ball.y += ball.vy * dt;
 
@@ -247,35 +253,43 @@ function updateBall(dt) {
   if (ball.x < 0) {
     ball.x = 0;
     ball.vx = Math.abs(ball.vx);
+    soundThisFrame = 'bounce';
   } else if (ball.x + BALL.size > WIDTH) {
     ball.x = WIDTH - BALL.size;
     ball.vx = -Math.abs(ball.vx);
+    soundThisFrame = 'bounce';
   }
 
   // Pared superior (borde inferior del HUD)
   if (ball.y < HUD_HEIGHT) {
     ball.y = HUD_HEIGHT;
     ball.vy = Math.abs(ball.vy);
+    soundThisFrame = 'bounce';
   }
 
-  collideBallWithBricks();
+  // Romper un bloque tiene prioridad sobre cualquier rebote del mismo frame.
+  if (collideBallWithBricks()) soundThisFrame = 'break';
 
   // Victoria: no queda ningún bloque vivo
   if (!state.bricks.some((brick) => brick.alive)) {
     state.status = 'won';
     stopBall();
+    if (soundThisFrame) playSound(soundThisFrame);
     return;
   }
 
   // Paleta: solo si la pelota baja, para no rebotar varias veces seguidas
   if (ball.vy > 0 && ballHitsPaddle()) {
     bounceOffPaddle();
+    if (soundThisFrame !== 'break') soundThisFrame = 'bounce';
   }
 
   // Sale por abajo: pierde una vida
   if (ball.y > HEIGHT) {
     loseLife();
   }
+
+  if (soundThisFrame) playSound(soundThisFrame);
 }
 
 // Avanza las explosiones y elimina las que ya han terminado.
@@ -319,6 +333,9 @@ function renderHud() {
 
   ctx.textAlign = 'left';
   ctx.fillText('Puntos: ' + state.score, 16, HUD_HEIGHT / 2);
+
+  ctx.textAlign = 'center';
+  ctx.fillText('Sonido: ' + (isMuted() ? 'OFF' : 'ON'), WIDTH / 2, HUD_HEIGHT / 2);
 
   ctx.textAlign = 'right';
   ctx.fillText('Vidas: ' + state.lives, WIDTH - 16, HUD_HEIGHT / 2);
