@@ -1,6 +1,6 @@
 # SPEC 03 — Niveles
 
-> **Estado:** Aprobado
+> **Estado:** Implementado
 > **Depende de:** SPEC 01, SPEC 02
 > **Fecha:** 2026-12-07
 > **Objetivo:** Cinco niveles definidos en `levels.js`, con bloques `gray` de dos golpes, que se juegan en orden y, al superar el último, vuelven a empezar desde el nivel 1 con la pelota más rápida.

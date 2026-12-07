@@ -6,10 +6,15 @@ const HUD_HEIGHT = 40;
 const PADDLE = { w: 80, h: 12, y: 600, speed: 420 };   // speed en px/s
 const BALL   = { size: 12, speed: 300 };               // speed en px/s
 const MAX_BOUNCE_ANGLE = Math.PI / 3;                  // 60°
+const LAP_SPEED_FACTOR = 1.15;                         // multiplicador de velocidad por vuelta
+const BALL_MAX_SPEED = 600;                            // px/s
+const BALL_MAX_STEP = BALL.size / 2;                   // px máximos por subpaso de movimiento
 
-const BRICK_ROWS = ['red', 'yellow', 'cyan', 'magenta', 'hotpink', 'green'];
-const BRICK_COLS = 13;
+// El layout de los bloques sale de LEVELS (levels.js).
 const BRICK = { w: 32, h: 16, gap: 2, offsetX: 20, offsetY: 80 };
+
+const BRICK_HITS = { gray: 2 };            // el resto de colores: 1
+const BRICK_POINTS = { gray: 20 };         // el resto de colores: POINTS_PER_BRICK
 
 const POINTS_PER_BRICK = 10;
 const START_LIVES = 3;
@@ -22,9 +27,12 @@ const state = {
   status: 'ready',      // 'ready' | 'playing' | 'paused' | 'won' | 'gameover'
   score: 0,
   lives: START_LIVES,
+  level: 1,             // 1..LEVELS.length
+  lap: 1,               // vuelta actual, empieza en 1
+  ballSpeed: BALL.speed, // px/s; crece en cada vuelta hasta BALL_MAX_SPEED
   paddle: { x: 200 },   // y fija en PADDLE.y
   ball: { x: 0, y: 0, vx: 0, vy: 0, stuck: true },
-  bricks: [],           // { x, y, color, alive }
+  bricks: [],           // { x, y, color, hits, alive } — hits = golpes restantes
   explosions: [],       // { x, y, color, elapsed } — elapsed en ms
   input: { left: false, right: false, mouseX: null },
 };
@@ -115,8 +123,8 @@ function stickBallToPaddle() {
 function launchBall() {
   const ball = state.ball;
   ball.stuck = false;
-  ball.vx = BALL.speed * Math.sin(LAUNCH_ANGLE);
-  ball.vy = -BALL.speed * Math.cos(LAUNCH_ANGLE);
+  ball.vx = state.ballSpeed * Math.sin(LAUNCH_ANGLE);
+  ball.vy = -state.ballSpeed * Math.cos(LAUNCH_ANGLE);
 }
 
 // Detiene la pelota donde esté (victoria o game over).
@@ -125,24 +133,46 @@ function stopBall() {
   state.ball.vy = 0;
 }
 
-// Deja la partida como al principio: 3 vidas, 0 puntos y todos los bloques.
+// Deja la partida como al principio: vuelta 1, nivel 1, 3 vidas, 0 puntos y
+// velocidad base.
 function resetGame() {
   state.status = 'ready';
   state.score = 0;
   state.lives = START_LIVES;
-  state.bricks = createBricks();
+  state.lap = 1;
+  state.ballSpeed = BALL.speed;
   state.explosions = [];
+  loadLevel(1);
+}
+
+// Nueva vuelta tras la victoria: nivel 1 conservando puntos y vidas, con la
+// pelota más rápida (hasta BALL_MAX_SPEED).
+function startNextLap() {
+  state.lap += 1;
+  state.ballSpeed = Math.min(state.ballSpeed * LAP_SPEED_FACTOR, BALL_MAX_SPEED);
+  loadLevel(1);
+}
+
+// Carga un nivel: bloques nuevos, estado 'ready' y pelota pegada a la paleta.
+// Las explosiones en curso se conservan hasta terminar.
+function loadLevel(levelNumber) {
+  state.level = levelNumber;
+  state.bricks = createBricks(levelNumber);
+  state.status = 'ready';
   stickBallToPaddle();
 }
 
 // --- Máquina de estados ---
 
-// Espacio o clic: lanza desde 'ready' y reinicia desde 'won' o 'gameover'.
+// Espacio o clic: lanza desde 'ready', empieza una nueva vuelta desde 'won' y
+// reinicia desde 'gameover'.
 function handleAction() {
   if (state.status === 'ready') {
     launchBall();
     state.status = 'playing';
-  } else if (state.status === 'won' || state.status === 'gameover') {
+  } else if (state.status === 'won') {
+    startNextLap();
+  } else if (state.status === 'gameover') {
     resetGame();
   }
 }
@@ -163,14 +193,24 @@ function loseLife() {
   }
 }
 
-function createBricks() {
+// Construye los bloques de LEVELS[levelNumber - 1]. '.' es un hueco; un carácter
+// desconocido también se trata como hueco, con un aviso en consola.
+function createBricks(levelNumber) {
   const bricks = [];
-  BRICK_ROWS.forEach((color, row) => {
-    for (let col = 0; col < BRICK_COLS; col++) {
+  LEVELS[levelNumber - 1].forEach((rowText, row) => {
+    for (let col = 0; col < rowText.length; col++) {
+      const char = rowText[col];
+      if (char === '.') continue;
+      const color = BRICK_CHARS[char];
+      if (!color) {
+        console.warn(`Carácter desconocido '${char}' en nivel ${levelNumber}, fila ${row}, columna ${col}`);
+        continue;
+      }
       bricks.push({
         x: BRICK.offsetX + col * (BRICK.w + BRICK.gap),
         y: BRICK.offsetY + row * (BRICK.h + BRICK.gap),
         color,
+        hits: BRICK_HITS[color] ?? 1,
         alive: true,
       });
     }
@@ -178,8 +218,10 @@ function createBricks() {
   return bricks;
 }
 
-// Rompe como máximo un bloque por frame. Rebota invirtiendo el eje del lado
+// Golpea como máximo un bloque por frame. Rebota invirtiendo el eje del lado
 // impactado: el de menor solapamiento entre la pelota y el bloque.
+// Devuelve null si no hay golpe, 'bounce' si el bloque resiste (le quedan
+// golpes) o 'break' si se rompe.
 function collideBallWithBricks() {
   const ball = state.ball;
 
@@ -192,9 +234,17 @@ function collideBallWithBricks() {
       Math.min(ball.y + BALL.size, brick.y + BRICK.h) - Math.max(ball.y, brick.y);
     if (overlapX <= 0 || overlapY <= 0) continue;
 
-    brick.alive = false;
-    state.score += POINTS_PER_BRICK;
-    state.explosions.push({ x: brick.x, y: brick.y, color: brick.color, elapsed: 0 });
+    let result;
+    if (brick.hits > 1) {
+      // Resiste: pierde un golpe, sin puntos ni explosión.
+      brick.hits -= 1;
+      result = 'bounce';
+    } else {
+      brick.alive = false;
+      state.score += BRICK_POINTS[brick.color] ?? POINTS_PER_BRICK;
+      state.explosions.push({ x: brick.x, y: brick.y, color: brick.color, elapsed: 0 });
+      result = 'break';
+    }
 
     const ballCenterX = ball.x + BALL.size / 2;
     const ballCenterY = ball.y + BALL.size / 2;
@@ -205,9 +255,9 @@ function collideBallWithBricks() {
       // Impacto por arriba o por abajo
       ball.vy = ballCenterY < brick.y + BRICK.h / 2 ? -Math.abs(ball.vy) : Math.abs(ball.vy);
     }
-    return true;
+    return result;
   }
-  return false;
+  return null;
 }
 
 function ballHitsPaddle() {
@@ -221,7 +271,7 @@ function ballHitsPaddle() {
 }
 
 // El ángulo de salida depende del punto de impacto: centro → vertical,
-// extremos → hasta MAX_BOUNCE_ANGLE. La velocidad se mantiene en BALL.speed.
+// extremos → hasta MAX_BOUNCE_ANGLE. La velocidad se mantiene en state.ballSpeed.
 function bounceOffPaddle() {
   const ball = state.ball;
   const ballCenter = ball.x + BALL.size / 2;
@@ -230,9 +280,55 @@ function bounceOffPaddle() {
   const offset = clamp((ballCenter - paddleCenter) / halfReach, -1, 1);
   const angle = offset * MAX_BOUNCE_ANGLE;
 
-  ball.vx = BALL.speed * Math.sin(angle);
-  ball.vy = -BALL.speed * Math.cos(angle);
+  ball.vx = state.ballSpeed * Math.sin(angle);
+  ball.vy = -state.ballSpeed * Math.cos(angle);
   ball.y = PADDLE.y - BALL.size; // recolocar justo encima de la paleta
+}
+
+// Prioridad de sonido dentro de un frame: 'break' > 'bounce' > null.
+function mergeSound(current, next) {
+  if (current === 'break' || next === 'break') return 'break';
+  return current || next;
+}
+
+// Mueve la pelota un subpaso y resuelve paredes, bloques y paleta.
+// Devuelve el sonido del subpaso (null | 'bounce' | 'break').
+function stepBall(dt) {
+  const ball = state.ball;
+  let sound = null;
+
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+
+  // Paredes laterales
+  if (ball.x < 0) {
+    ball.x = 0;
+    ball.vx = Math.abs(ball.vx);
+    sound = 'bounce';
+  } else if (ball.x + BALL.size > WIDTH) {
+    ball.x = WIDTH - BALL.size;
+    ball.vx = -Math.abs(ball.vx);
+    sound = 'bounce';
+  }
+
+  // Pared superior (borde inferior del HUD)
+  if (ball.y < HUD_HEIGHT) {
+    ball.y = HUD_HEIGHT;
+    ball.vy = Math.abs(ball.vy);
+    sound = 'bounce';
+  }
+
+  // Romper un bloque tiene prioridad sobre cualquier rebote.
+  // Golpear un bloque resistente cuenta como rebote.
+  sound = mergeSound(sound, collideBallWithBricks());
+
+  // Paleta: solo si la pelota baja, para no rebotar varias veces seguidas
+  if (ball.vy > 0 && ballHitsPaddle()) {
+    bounceOffPaddle();
+    sound = mergeSound(sound, 'bounce');
+  }
+
+  return sound;
 }
 
 function updateBall(dt) {
@@ -246,47 +342,33 @@ function updateBall(dt) {
   // Como máximo un sonido por frame; se reproduce al final de updateBall.
   let soundThisFrame = null; // null | 'bounce' | 'break'
 
-  ball.x += ball.vx * dt;
-  ball.y += ball.vy * dt;
+  // Subpasos de como máximo BALL_MAX_STEP px para no atravesar bloques ni la
+  // paleta a velocidades altas.
+  const distance = Math.hypot(ball.vx, ball.vy) * dt;
+  const steps = Math.max(1, Math.ceil(distance / BALL_MAX_STEP));
+  const stepDt = dt / steps;
 
-  // Paredes laterales
-  if (ball.x < 0) {
-    ball.x = 0;
-    ball.vx = Math.abs(ball.vx);
-    soundThisFrame = 'bounce';
-  } else if (ball.x + BALL.size > WIDTH) {
-    ball.x = WIDTH - BALL.size;
-    ball.vx = -Math.abs(ball.vx);
-    soundThisFrame = 'bounce';
+  for (let i = 0; i < steps; i++) {
+    soundThisFrame = mergeSound(soundThisFrame, stepBall(stepDt));
+
+    // Sale por abajo: pierde una vida
+    if (ball.y > HEIGHT) {
+      loseLife();
+      if (soundThisFrame) playSound(soundThisFrame);
+      return;
+    }
   }
 
-  // Pared superior (borde inferior del HUD)
-  if (ball.y < HUD_HEIGHT) {
-    ball.y = HUD_HEIGHT;
-    ball.vy = Math.abs(ball.vy);
-    soundThisFrame = 'bounce';
-  }
-
-  // Romper un bloque tiene prioridad sobre cualquier rebote del mismo frame.
-  if (collideBallWithBricks()) soundThisFrame = 'break';
-
-  // Victoria: no queda ningún bloque vivo
+  // Nivel completado (se comprueba una sola vez por frame, tras los subpasos):
+  // si no es el último nivel se carga el siguiente conservando puntos y vidas;
+  // si lo es, victoria.
   if (!state.bricks.some((brick) => brick.alive)) {
-    state.status = 'won';
-    stopBall();
-    if (soundThisFrame) playSound(soundThisFrame);
-    return;
-  }
-
-  // Paleta: solo si la pelota baja, para no rebotar varias veces seguidas
-  if (ball.vy > 0 && ballHitsPaddle()) {
-    bounceOffPaddle();
-    if (soundThisFrame !== 'break') soundThisFrame = 'bounce';
-  }
-
-  // Sale por abajo: pierde una vida
-  if (ball.y > HEIGHT) {
-    loseLife();
+    if (state.level < LEVELS.length) {
+      loadLevel(state.level + 1);
+    } else {
+      state.status = 'won';
+      stopBall();
+    }
   }
 
   if (soundThisFrame) playSound(soundThisFrame);
@@ -328,14 +410,18 @@ function renderHud() {
   ctx.fillRect(0, HUD_HEIGHT - 2, WIDTH, 2);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 18px monospace';
+  ctx.font = 'bold 16px monospace';
   ctx.textBaseline = 'middle';
 
   ctx.textAlign = 'left';
   ctx.fillText('Puntos: ' + state.score, 16, HUD_HEIGHT / 2);
 
   ctx.textAlign = 'center';
-  ctx.fillText('Sonido: ' + (isMuted() ? 'OFF' : 'ON'), WIDTH / 2, HUD_HEIGHT / 2);
+  ctx.fillText(
+    'Nivel ' + state.level + ' · Sonido: ' + (isMuted() ? 'OFF' : 'ON'),
+    WIDTH / 2,
+    HUD_HEIGHT / 2
+  );
 
   ctx.textAlign = 'right';
   ctx.fillText('Vidas: ' + state.lives, WIDTH - 16, HUD_HEIGHT / 2);
@@ -364,13 +450,13 @@ function renderMessage(title, subtitle) {
 function renderOverlay() {
   switch (state.status) {
     case 'ready':
-      renderMessage('Pulsa Espacio', 'o haz clic para lanzar');
+      renderMessage('Nivel ' + state.level, 'Pulsa Espacio o haz clic para lanzar');
       break;
     case 'paused':
       renderMessage('Pausa', 'Pulsa P para continuar');
       break;
     case 'won':
-      renderMessage('¡Victoria!', 'Puntos: ' + state.score + ' · Espacio o clic para reiniciar');
+      renderMessage('¡Victoria!', 'Puntos: ' + state.score + ' · Espacio o clic para continuar');
       break;
     case 'gameover':
       renderMessage('Game Over', 'Espacio o clic para reiniciar');
@@ -381,7 +467,12 @@ function renderOverlay() {
 function render() {
   ctx.clearRect(0, 0, WIDTH, HEIGHT);
   for (const brick of state.bricks) {
-    if (brick.alive) drawSprite(ctx, 'block_' + brick.color, brick.x, brick.y, BRICK.w, BRICK.h);
+    if (!brick.alive) continue;
+    // Un bloque que ya ha recibido algún golpe se dibuja semitransparente.
+    const damaged = brick.hits < (BRICK_HITS[brick.color] ?? 1);
+    if (damaged) ctx.globalAlpha = 0.5;
+    drawSprite(ctx, 'block_' + brick.color, brick.x, brick.y, BRICK.w, BRICK.h);
+    if (damaged) ctx.globalAlpha = 1;
   }
   const frameDuration = EXPLOSION_DURATION / 4;
   for (const explosion of state.explosions) {
